@@ -111,7 +111,11 @@ private fun SuyzissSpeedTestApp() {
                     stage = update.stage
                     currentSpeed = update.currentSpeed
                     download = update.download
-                    upload = update.upload
+                    upload = if (update.stage == TestStage.UPLOAD && update.upload <= 0f) {
+                        update.currentSpeed
+                    } else {
+                        update.upload
+                    }
                     ping = update.ping
                     jitter = update.jitter
                 }
@@ -214,7 +218,11 @@ private fun SpeedScreen(
             )
             else -> {
                 val shownSpeed = if (stage == TestStage.COMPLETE) download else currentSpeed
-                Gauge(value = shownSpeed, modifier = Modifier.size(292.dp))
+                Gauge(
+                    value = shownSpeed,
+                    isUpload = stage == TestStage.UPLOAD,
+                    modifier = Modifier.size(292.dp)
+                )
                 Text(
                     text = stageLabel(stage),
                     color = Accent,
@@ -337,7 +345,11 @@ private fun SmallMetric(label: String, value: String) {
 }
 
 @Composable
-private fun Gauge(value: Float, modifier: Modifier = Modifier) {
+private fun Gauge(
+    value: Float,
+    isUpload: Boolean,
+    modifier: Modifier = Modifier
+) {
     val fraction = if (value <= 0f) 0f
     else (ln(1.0 + value.toDouble()) / ln(1001.0)).toFloat().coerceIn(0f, 1f)
     val animatedFraction by animateFloatAsState(
@@ -431,7 +443,11 @@ private fun Gauge(value: Float, modifier: Modifier = Modifier) {
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    if (value > 0f) Icons.Rounded.Download else Icons.Rounded.Speed,
+                    when {
+                        isUpload -> Icons.Rounded.Upload
+                        value > 0f -> Icons.Rounded.Download
+                        else -> Icons.Rounded.Speed
+                    },
                     contentDescription = null,
                     tint = AccentBlue,
                     modifier = Modifier.size(15.dp)
