@@ -29,16 +29,48 @@ data class SpeedTestResult(
     val timestamp: Long = System.currentTimeMillis()
 )
 
+private data class TestServer(
+    val name: String,
+    val baseUrl: String,
+    val pingPath: String,
+    val downloadPath: String,
+    val uploadPath: String
+)
+
 /**
- * Measurements use the public LibreSpeed demo backend. The app does not upload
- * test history or device identifiers to a separate telemetry endpoint.
+ * Uses publicly listed LibreSpeed test points and falls back automatically
+ * when a point is unavailable. No test history or device identifier is sent
+ * to a separate telemetry endpoint.
  */
 object SpeedTestEngine {
-    private const val BASE_URL = "https://librespeed.org/backend/"
+    private val TEST_SERVERS = listOf(
+        TestServer(
+            name = "Bangalore",
+            baseUrl = "https://in1.backend.librespeed.org/",
+            pingPath = "empty.php",
+            downloadPath = "garbage.php",
+            uploadPath = "empty.php"
+        ),
+        TestServer(
+            name = "Tokyo",
+            baseUrl = "https://librespeed.a573.net/",
+            pingPath = "backend/empty.php",
+            downloadPath = "backend/garbage.php",
+            uploadPath = "backend/empty.php"
+        ),
+        TestServer(
+            name = "Singapore",
+            baseUrl = "https://speedtest.dsgroupmedia.com/",
+            pingPath = "backend/empty.php",
+            downloadPath = "backend/garbage.php",
+            uploadPath = "backend/empty.php"
+        )
+    )
+
     private const val DOWNLOAD_CHUNK_MB = 8
     private const val DOWNLOAD_REQUESTS = 3
     private const val UPLOAD_BYTES = 3 * 1024 * 1024
-    private const val IO_TIMEOUT_MS = 20_000
+    private const val IO_TIMEOUT_MS = 15_000
 
     suspend fun run(onUpdate: (SpeedUpdate) -> Unit): SpeedTestResult {
         suspend fun publish(update: SpeedUpdate) {
@@ -48,25 +80,31 @@ object SpeedTestEngine {
         return withContext(Dispatchers.IO) {
             publish(SpeedUpdate(TestStage.PING))
 
-            val pingSamples = mutableListOf<Long>()
-            repeat(5) {
-                val started = SystemClock.elapsedRealtime()
-                val connection = openConnection("empty.php?cache=" + System.nanoTime(), "GET")
+            var selectedServer: TestServer? = null
+            var pingSamples = emptyList<Long>()
+            val serverErrors = mutableListOf<String>()
+
+            for (server in TEST_SERVERS) {
                 try {
-                    val code = connection.responseCode
-                    if (code !in 200..299) throw IOException("Ping endpoint returned HTTP " + code)
-                    connection.inputStream.use { input -> while (input.read() != -1) Unit }
-                    pingSamples += (SystemClock.elapsedRealtime() - started).coerceAtLeast(1)
-                } finally {
-                    connection.disconnect()
+                    val samples = measurePing(server)
+                    selectedServer = server
+                    pingSamples = samples
+                    break
+                } catch (error: Exception) {
+                    serverErrors += "${server.name}: ${error.message ?: "connection failed"}"
                 }
             }
 
-            if (pingSamples.isEmpty()) throw IOException("No ping samples received")
+            val server = selectedServer ?: throw IOException(
+                "Не удалось подключиться к тестовым серверам. " +
+                    serverErrors.joinToString(" | ")
+            )
+
             val ping = pingSamples.average().toInt()
             val jitter = if (pingSamples.size > 1) {
                 pingSamples.zipWithNext { a, b -> abs(a - b).toDouble() }.average().toInt()
             } else 0
+
             publish(SpeedUpdate(TestStage.DOWNLOAD, ping = ping, jitter = jitter))
 
             val buffer = ByteArray(64 * 1024)
@@ -81,12 +119,15 @@ object SpeedTestEngine {
                 if (elapsedBefore >= 6_500) break
 
                 val connection = openConnection(
-                    "garbage.php?ckSize=" + DOWNLOAD_CHUNK_MB + "&cache=" + System.nanoTime(),
+                    server,
+                    server.downloadPath + "?ckSize=" + DOWNLOAD_CHUNK_MB + "&cache=" + System.nanoTime(),
                     "GET"
                 )
                 try {
                     val code = connection.responseCode
-                    if (code !in 200..299) throw IOException("Download endpoint returned HTTP " + code)
+                    if (code !in 200..299) {
+                        throw IOException("${server.name}: download HTTP $code")
+                    }
                     connection.inputStream.use { input ->
                         while (true) {
                             val count = input.read(buffer)
@@ -119,7 +160,7 @@ object SpeedTestEngine {
             val downloadElapsed = ((SystemClock.elapsedRealtimeNanos() - downloadStarted)
                 .coerceAtLeast(1L)) / 1_000_000_000.0
             downloadMbps = ((downloaded * 8.0) / downloadElapsed / 1_000_000.0).toFloat()
-            if (downloaded == 0L) throw IOException("Download test returned no data")
+            if (downloaded == 0L) throw IOException("${server.name}: download returned no data")
 
             publish(
                 SpeedUpdate(
@@ -132,7 +173,11 @@ object SpeedTestEngine {
 
             val payload = ByteArray(UPLOAD_BYTES)
             java.util.Random().nextBytes(payload)
-            val uploadConnection = openConnection("empty.php?cache=" + System.nanoTime(), "POST")
+            val uploadConnection = openConnection(
+                server,
+                server.uploadPath + "?cache=" + System.nanoTime(),
+                "POST"
+            )
             uploadConnection.doOutput = true
             uploadConnection.setRequestProperty("Content-Type", "application/octet-stream")
             uploadConnection.setFixedLengthStreamingMode(payload.size)
@@ -165,7 +210,7 @@ object SpeedTestEngine {
                     }
                 }
                 val code = uploadConnection.responseCode
-                if (code !in 200..299) throw IOException("Upload endpoint returned HTTP " + code)
+                if (code !in 200..299) throw IOException("${server.name}: upload HTTP $code")
                 uploadConnection.inputStream.use { it.readBytes() }
             } finally {
                 uploadConnection.disconnect()
@@ -174,6 +219,7 @@ object SpeedTestEngine {
             val uploadElapsed = ((SystemClock.elapsedRealtimeNanos() - uploadStarted)
                 .coerceAtLeast(1L)) / 1_000_000_000.0
             val uploadMbps = ((written * 8.0) / uploadElapsed / 1_000_000.0).toFloat()
+
             publish(
                 SpeedUpdate(
                     stage = TestStage.COMPLETE,
@@ -189,15 +235,32 @@ object SpeedTestEngine {
         }
     }
 
-    private fun openConnection(path: String, method: String): HttpURLConnection {
-        return (URL(BASE_URL + path).openConnection() as HttpURLConnection).apply {
+    private fun measurePing(server: TestServer): List<Long> {
+        val samples = mutableListOf<Long>()
+        repeat(5) {
+            val started = SystemClock.elapsedRealtime()
+            val connection = openConnection(server, server.pingPath + "?cache=" + System.nanoTime(), "GET")
+            try {
+                val code = connection.responseCode
+                if (code !in 200..299) throw IOException("ping HTTP $code")
+                connection.inputStream.use { input -> while (input.read() != -1) Unit }
+                samples += (SystemClock.elapsedRealtime() - started).coerceAtLeast(1)
+            } finally {
+                connection.disconnect()
+            }
+        }
+        return samples
+    }
+
+    private fun openConnection(server: TestServer, path: String, method: String): HttpURLConnection {
+        return (URL(server.baseUrl + path).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = IO_TIMEOUT_MS
             readTimeout = IO_TIMEOUT_MS
             useCaches = false
             setRequestProperty("Cache-Control", "no-cache, no-store")
             setRequestProperty("Pragma", "no-cache")
-            setRequestProperty("User-Agent", "SuyzissSpeedTest/0.1 Android")
+            setRequestProperty("User-Agent", "SuyzissSpeedTest/0.2 Android")
         }
     }
 }
