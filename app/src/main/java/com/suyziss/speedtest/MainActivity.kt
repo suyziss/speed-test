@@ -43,7 +43,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.cos
-import kotlin.math.ln
 import kotlin.math.sin
 
 private val Background = Color(0xFF000000)
@@ -201,7 +200,7 @@ private fun SpeedScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 18.dp),
+            .padding(horizontal = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         if (stage != TestStage.IDLE) {
@@ -228,7 +227,7 @@ private fun SpeedScreen(
                     color = Accent,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(top = 4.dp)
+                    modifier = Modifier.padding(top = 9.dp)
                 )
                 if (stage == TestStage.COMPLETE) {
                     TextButton(onClick = onStart, modifier = Modifier.padding(top = 4.dp)) {
@@ -250,7 +249,9 @@ private fun SpeedScreen(
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(bottom = 14.dp)
         )
-        ConnectionCard(networkName = networkName)
+        Box(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
+            ConnectionCard(networkName = networkName)
+        }
         Spacer(Modifier.height(12.dp))
     }
 }
@@ -278,7 +279,8 @@ private fun StartButton(onClick: () -> Unit) {
 private fun MetricPanels(download: Float, upload: Float, ping: Int, jitter: Int) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
         MetricPanel(
             modifier = Modifier.weight(1f),
@@ -289,7 +291,7 @@ private fun MetricPanels(download: Float, upload: Float, ping: Int, jitter: Int)
         )
         MetricPanel(
             modifier = Modifier.weight(1f),
-            title = "Загрузить",
+            title = "Отдача",
             icon = Icons.Rounded.Upload,
             value = if (upload > 0f) formatSpeed(upload) else "—",
             tint = Accent
@@ -298,7 +300,7 @@ private fun MetricPanels(download: Float, upload: Float, ping: Int, jitter: Int)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 12.dp),
+            .padding(horizontal = 6.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -317,8 +319,8 @@ private fun MetricPanel(
 ) {
     Column(
         modifier = modifier
-            .height(92.dp)
-            .border(1.dp, Color(0xFF777783), RoundedCornerShape(17.dp))
+            .height(96.dp)
+            .border(1.dp, Color(0xFF777783), RoundedCornerShape(18.dp))
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
@@ -344,14 +346,39 @@ private fun SmallMetric(label: String, value: String) {
     }
 }
 
+
+private fun speedToFraction(value: Float): Float {
+    if (value <= 0f) return 0f
+    val anchors = arrayOf(
+        0f to 0f,
+        10f to 0.13f,
+        50f to 0.28f,
+        100f to 0.41f,
+        250f to 0.58f,
+        500f to 0.75f,
+        750f to 0.88f,
+        1000f to 1f
+    )
+    if (value >= anchors.last().first) return 1f
+
+    for (index in 0 until anchors.lastIndex) {
+        val (startValue, startFraction) = anchors[index]
+        val (endValue, endFraction) = anchors[index + 1]
+        if (value <= endValue) {
+            val localFraction = (value - startValue) / (endValue - startValue)
+            return startFraction + (endFraction - startFraction) * localFraction
+        }
+    }
+    return 1f
+}
+
 @Composable
 private fun Gauge(
     value: Float,
     isUpload: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val fraction = if (value <= 0f) 0f
-    else (ln(1.0 + value.toDouble()) / ln(1001.0)).toFloat().coerceIn(0f, 1f)
+    val fraction = speedToFraction(value)
     val animatedFraction by animateFloatAsState(
         targetValue = fraction,
         animationSpec = tween(durationMillis = 350),
@@ -387,7 +414,7 @@ private fun Gauge(
                 style = Stroke(width = stroke)
             )
 
-            val labels = listOf(0, 5, 10, 50, 100, 250, 500, 750, 1000)
+            val labels = listOf(0, 10, 50, 100, 250, 500, 750, 1000)
             drawIntoCanvas { canvas ->
                 val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                     color = android.graphics.Color.WHITE
@@ -399,9 +426,9 @@ private fun Gauge(
                     )
                 }
                 labels.forEach { label ->
-                    val position = (ln(1.0 + label) / ln(1001.0)).toFloat()
+                    val position = speedToFraction(label.toFloat())
                     val angle = Math.toRadians((135f + position * 270f).toDouble())
-                    val labelRadius = radius - 37.dp.toPx()
+                    val labelRadius = radius - 40.dp.toPx()
                     val x = center.x + cos(angle).toFloat() * labelRadius
                     val y = center.y + sin(angle).toFloat() * labelRadius + 4.dp.toPx()
                     canvas.nativeCanvas.drawText(
@@ -448,12 +475,16 @@ private fun Gauge(
                         value > 0f -> Icons.Rounded.Download
                         else -> Icons.Rounded.Speed
                     },
-                    contentDescription = null,
-                    tint = AccentBlue,
+                    contentDescription = if (isUpload) "Отдача" else "Скачивание",
+                    tint = if (isUpload) Accent else AccentBlue,
                     modifier = Modifier.size(15.dp)
                 )
                 Spacer(Modifier.width(5.dp))
-                Text("Mbps", color = TextSecondary, fontSize = 13.sp)
+                Text(
+                    if (isUpload) "Отдача · Mbps" else "Скачивание · Mbps",
+                    color = TextSecondary,
+                    fontSize = 13.sp
+                )
             }
         }
     }
