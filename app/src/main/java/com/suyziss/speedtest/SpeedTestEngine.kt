@@ -361,17 +361,20 @@ object SpeedTestEngine {
                 server.pingPath + "?cache=${System.nanoTime()}",
                 "GET"
             )
+            var reusable = false
             try {
                 val code = connection.responseCode
                 if (code !in 200..299) throw IOException("ping HTTP $code")
-                // empty.php is intentionally empty; close immediately after headers/body.
+                // Consume the tiny empty.php response so HttpURLConnection can
+                // return the keep-alive socket to its connection pool.
                 connection.inputStream.use { input ->
                     while (input.read() != -1) Unit
                 }
+                reusable = true
                 return ((SystemClock.elapsedRealtimeNanos() - started) / 1_000_000L)
                     .coerceAtLeast(1L)
             } finally {
-                connection.disconnect()
+                if (!reusable) connection.disconnect()
             }
         }
 
@@ -394,6 +397,7 @@ object SpeedTestEngine {
             setRequestProperty("Cache-Control", "no-cache, no-store")
             setRequestProperty("Pragma", "no-cache")
             setRequestProperty("Accept-Encoding", "identity")
+            setRequestProperty("Connection", "keep-alive")
             setRequestProperty("User-Agent", "SuyzissSpeedTest/0.3 Android")
         }
     }
