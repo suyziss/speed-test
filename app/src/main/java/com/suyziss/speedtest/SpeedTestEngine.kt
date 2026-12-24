@@ -100,9 +100,12 @@ object SpeedTestEngine {
                     serverErrors.joinToString(" | ")
             )
 
-            val ping = pingSamples.average().toInt()
-            val jitter = if (pingSamples.size > 1) {
-                pingSamples.zipWithNext { a, b -> abs(a - b).toDouble() }.average().toInt()
+            val sortedPings = pingSamples.sorted()
+            val ping = sortedPings[sortedPings.size / 2].toInt()
+            val jitterSamples = pingSamples.zipWithNext { a, b -> abs(a - b) }
+                .sorted()
+            val jitter = if (jitterSamples.isNotEmpty()) {
+                jitterSamples[jitterSamples.size / 2].toInt()
             } else 0
 
             publish(SpeedUpdate(TestStage.DOWNLOAD, ping = ping, jitter = jitter))
@@ -236,20 +239,27 @@ object SpeedTestEngine {
     }
 
     private fun measurePing(server: TestServer): List<Long> {
-        val samples = mutableListOf<Long>()
-        repeat(5) {
+        fun requestLatency(): Long {
             val started = SystemClock.elapsedRealtime()
-            val connection = openConnection(server, server.pingPath + "?cache=" + System.nanoTime(), "GET")
+            val connection = openConnection(
+                server,
+                server.pingPath + "?cache=" + System.nanoTime(),
+                "GET"
+            )
             try {
                 val code = connection.responseCode
                 if (code !in 200..299) throw IOException("ping HTTP $code")
-                connection.inputStream.use { input -> while (input.read() != -1) Unit }
-                samples += (SystemClock.elapsedRealtime() - started).coerceAtLeast(1)
+                // LibreSpeed empty.php is header-only. Do not drain an unnecessary response body.
+                connection.inputStream.close()
+                return (SystemClock.elapsedRealtime() - started).coerceAtLeast(1)
             } finally {
                 connection.disconnect()
             }
         }
-        return samples
+
+        // Warm up DNS/TLS and the route; exclude this first request from the result.
+        requestLatency()
+        return List(5) { requestLatency() }
     }
 
     private fun openConnection(server: TestServer, path: String, method: String): HttpURLConnection {
