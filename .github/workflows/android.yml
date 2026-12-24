@@ -36,7 +36,9 @@ jobs:
             ls -la "$SDK_ROOT" || true
             exit 1
           fi
+          set +o pipefail
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses
+          set -o pipefail
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platforms;android-35" "build-tools;35.0.0"
 
       - name: Build debug APK
